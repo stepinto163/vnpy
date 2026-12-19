@@ -1,6 +1,6 @@
 # Option Arb Terminal
 
-本仓是VeighNa社区版的个人定制分支，用于期货期权组合策略的桌面管理终端。当前仅完成源码基线与接入设计，尚未实现自有桌面集成或完成实盘验收。
+本仓是VeighNa社区版的个人定制分支，用于期货期权组合策略的桌面管理终端。已接入现有C++历史市场，可查看委托、成交、持仓、资金及执行组合控制；Windows经SSH管理Ubuntu历史进程的断连恢复已验证，尚未完成实盘验收。
 
 ## 仓库与基线
 
@@ -31,8 +31,36 @@ Windows桌面终端管理Linux上的现有C++策略：
 
 先固定Python/GUI依赖，启动原生桌面窗口与自有应用；再用已有真实CSV贯穿核心事件、桌面显示和控制回执。随后验证Windows→Linux远程、断线重连、事件缺口、过期命令和易达公共环境。CTP、股指三腿真实对账及生产恢复分别验收。
 
-当前未安装依赖、未运行VeighNa、未连接柜台，也未修改三腿策略算法。不要将源码fork或此前C++测试结果当作桌面端到端通过。
+当前已安装隔离依赖并运行原生桌面窗口，历史数据经C++策略与模拟市场产生真实回放事件。没有连接私人或生产柜台，未修改开平仓价格/概率算法；不能把历史验证当作实盘验收。
 
 ## 记录
 
 [工作记录入口](docs/task-memos/INDEX.md)
+
+## 安装与启动
+
+Windows使用Python3.13，固定依赖文件来自已验证的隔离环境。保持上游vnpy源码不变，自有代码在option_arb_terminal目录。
+
+```powershell
+py -3.13 -m venv build/terminal-venv
+./build/terminal-venv/Scripts/python.exe -m pip install -r requirements-terminal.lock.txt
+./build/terminal-venv/Scripts/python.exe -m pip install --no-deps -e .
+./build/terminal-venv/Scripts/python.exe run_option_arb.py
+```
+
+桌面连接独立管理服务；填写服务地址与管理令牌，或使用`--connection <本机连接JSON>`。配置草稿保存在build/terminal-state/.vntrader，不含令牌。关闭终端不停止服务端回放。
+
+本轮WSL环境已建SSH回环端口2223、Linux管理端口8789、Windows转发8790。完整数据准备/编译/服务启动/隧道及故障边界见主项目`D:/workspace/personal/option-combo-arb/docs/veighna-terminal.md`。真实托管机房仍需单独验收。
+
+## 结构与验证
+
+- gateway.py：后台HTTP、断连识别、序号补齐、标准VeighNa事件映射；不在Qt线程等待网络。
+- cache.py：切换运行/重建连接时清除本适配器的OMS缓存，避免旧仓位残留。
+- window.py：环境草稿、启动、暂停、撤单、退出回执及VeighNa交易监视器；不实现第二套策略。
+- tests/verify_remote_history.py：真实历史数据、Linux核心、SSH隧道、VeighNa缓存的一体化检查；会中断自己创建的测试隧道，需要端口空闲，不能与手工隧道并开。
+
+```powershell
+./build/terminal-venv/Scripts/python.exe tests/verify_remote_history.py --connection D:/workspace/personal/option-combo-arb/build/terminal-linux-validation/connection.local.json --ssh-key D:/workspace/personal/option-combo-arb/build/terminal-linux-validation/client_key --known-hosts D:/workspace/personal/option-combo-arb/build/terminal-linux-validation/known_hosts --evidence build/remote-history-check.json
+```
+
+命令针对当前WSL测试端口，测试密钥及行情不随仓库提供。支持暂停新开仓、首单观察断点、撤单、组合退出和独立归零；重复请求幂等，断线不重发未知控制。资金available采用核心字段，未提供的逐腿浮盈/昨仓/冻结不显示默认零。当前仅历史固定阈值IM/MO，不支持从本窗口切换易达/CTP实盘或编辑滚动规则。
