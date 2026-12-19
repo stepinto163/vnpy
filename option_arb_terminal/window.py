@@ -32,7 +32,7 @@ class CurrencyCell(BaseCell):
     """金额统一显示两位小数，源值仍保留在绑定对象中。"""
 
     def set_content(self, content, data):
-        super().set_content(f"{content:,.2f}", data)
+        super().set_content("—" if content is None else f"{content:,.2f}", data)
 
 
 class MicrosecondCell(BaseCell):
@@ -63,8 +63,15 @@ class StrategyPositionMonitor(PositionMonitor):
 
 
 class StrategyAccountMonitor(AccountMonitor):
+    def init_ui(self):
+        super().init_ui()
+        # 公共测试账户金额较大，按完整值调整列宽，避免金额被省略号截断。
+        self.horizontalHeader().setSectionResizeMode(
+            QtWidgets.QHeaderView.ResizeMode.ResizeToContents
+        )
+
     headers = {
-        "accountid": {"display": "模拟账户", "cell": BaseCell, "update": False},
+        "accountid": {"display": "账户", "cell": BaseCell, "update": False},
         "balance": {"display": "账户权益（元）", "cell": CurrencyCell, "update": True},
         "margin": {"display": "保证金（元）", "cell": CurrencyCell, "update": True},
         "frozen": {"display": "委托冻结（元）", "cell": CurrencyCell, "update": True},
@@ -171,13 +178,23 @@ class TerminalWindow(QtWidgets.QMainWindow):
     def _build_configuration(self, left):
         left.addWidget(QtWidgets.QLabel("环境与运行配置"))
         config = QtWidgets.QFormLayout()
+        self.configuration_form = config
         self.mode = QtWidgets.QComboBox()
-        self.mode.addItems(["历史模拟", "易达测试（尚未接入本终端）", "生产（未开放）"])
+        self.mode.addItems(["历史回放", "易达公共测试", "生产（未开放）"])
         self.mode.model().item(1).setEnabled(False)
         self.mode.model().item(2).setEnabled(False)
         config.addRow("运行环境", self.mode)
-        config.addRow("行情通道", QtWidgets.QLabel("historical · 真实历史CSV"))
-        config.addRow("交易通道", QtWidgets.QLabel("simulated · 独立模拟柜台"))
+        self.market_label = QtWidgets.QLabel("historical · 真实历史CSV")
+        self.execution_label = QtWidgets.QLabel("simulated · 独立模拟柜台")
+        self.market_label.setWordWrap(True)
+        self.execution_label.setWordWrap(True)
+        config.addRow("行情通道", self.market_label)
+        config.addRow("交易通道", self.execution_label)
+        self.yd_duration = QtWidgets.QSpinBox()
+        self.yd_duration.setRange(5, 120)
+        self.yd_duration.setValue(120)
+        self.yd_duration.setAccessibleName("易达测试最长秒数")
+        config.addRow("易达测试最长秒数", self.yd_duration)
         fields = [
             ("account", "模拟账户"),
             ("start", "开始日期"),
@@ -220,6 +237,8 @@ class TerminalWindow(QtWidgets.QMainWindow):
         self.dataset = QtWidgets.QLabel("等待服务提供可用数据与配置")
         self.dataset.setWordWrap(True)
         left.addWidget(self.dataset)
+        self.mode.currentIndexChanged.connect(self._mode_changed)
+        self._mode_changed()
 
     def _build_controls(self, view):
         self.run_choice = QtWidgets.QComboBox()
@@ -285,11 +304,37 @@ class TerminalWindow(QtWidgets.QMainWindow):
         self.audit.setMaximumHeight(140)
         self.audit.setAccessibleName("控制回执历史")
         view.addWidget(self.audit)
-        view.addWidget(
-            QtWidgets.QLabel(
-                "成交为概率模型模拟结果；回放结束可能仍有持仓。按钮完成状态以核心独立核对为准。"
-            )
+        self.environment_note = QtWidgets.QLabel(
+            "历史回放成交为模拟；易达测试成交来自供应商柜台。完成状态以核心独立核对为准。"
         )
+        self.environment_note.setWordWrap(True)
+        view.addWidget(self.environment_note)
+
+    def _mode_changed(self):
+        yd = self.mode.currentIndex() == 1
+        for editor in self.editors.values():
+            self.configuration_form.setRowVisible(editor, not yd)
+        self.configuration_form.setRowVisible(self.start_paused, not yd)
+        self.configuration_form.setRowVisible(self.breakpoint, not yd)
+        self.configuration_form.setRowVisible(self.yd_duration, yd)
+        self.market_label.setText(
+            "yd · 公共测试一档" if yd else "historical · 真实历史CSV"
+        )
+        self.execution_label.setText(
+            "yd · 公共测试001 / cu2701单手" if yd else "simulated · 独立模拟柜台"
+        )
+        self.start_button.setText("连接易达测试（暂停开仓）" if yd else "启动历史策略")
+        if self.defaults:
+            self.dataset.setText(
+                self.defaults.get("yd_description", "服务未配置易达")
+                if yd
+                else "数据："
+                + self.defaults["dataset"]
+                + "\n可用日期："
+                + self.defaults["days"][0]
+                + "—"
+                + self.defaults["days"][-1]
+            )
 
     def connect_service(self):
         try:
@@ -305,6 +350,12 @@ class TerminalWindow(QtWidgets.QMainWindow):
         self._availability()
 
     def profile(self):
+        if self.mode.currentIndex() == 1:
+            if not self.defaults or "yd_values" not in self.defaults:
+                raise ValueError("管理服务未配置易达测试")
+            return dict(
+                self.defaults["yd_values"], trading_seconds=self.yd_duration.value()
+            )
         result = {key: editor.text().strip() for key, editor in self.editors.items()}
         result["speed"] = int(result["speed"])
         result.update(
@@ -355,7 +406,7 @@ class TerminalWindow(QtWidgets.QMainWindow):
             text = (
                 "撤销当前组合的在途委托，并暂停新开仓。迟到成交仍可能产生持仓。"
                 if action == "cancel"
-                else "按后续有效历史盘口退出当前组合，并等待独立核对归零。不会假定全部立即成交。"
+                else "按当前环境有效盘口退出本次持仓，并等待独立核对归零。不会假定全部立即成交。"
             )
             if (
                 QtWidgets.QMessageBox.question(self, "确认组合操作", text)
@@ -391,28 +442,21 @@ class TerminalWindow(QtWidgets.QMainWindow):
             self.connection_status.setText(data["message"])
         elif event.type == EVENT_DEFAULTS:
             self.defaults = data
+            self.mode.model().item(1).setEnabled("yd_test_execution" in data["modes"])
             values = dict(data["values"])
             saved = TEMP_DIR / "option-arb-profile.json"
             if saved.exists():
                 try:
-                    values.update(
-                        json.loads(saved.read_text(encoding="utf8"))["profile"]
-                    )
+                    profile = json.loads(saved.read_text(encoding="utf8"))["profile"]
+                    if profile.get("mode") == "historical":
+                        values.update(profile)
                 except (ValueError, KeyError, OSError):
                     self.message("旧环境草稿无法读取，使用服务默认值")
             for key, editor in self.editors.items():
                 editor.setText(str(values[key]))
             self.start_paused.setChecked(values["start_paused"])
             self.breakpoint.setChecked(values["pause_on_order"])
-            self.dataset.setText(
-                "数据："
-                + data["dataset"]
-                + "\n可用日期："
-                + data["days"][0]
-                + "—"
-                + data["days"][-1]
-                + "\n平仓规则：固定目标，不定时强平。"
-            )
+            self._mode_changed()
         elif event.type == EVENT_RESET:
             for monitor in self.monitors.values():
                 monitor.setRowCount(0)
@@ -466,15 +510,32 @@ class TerminalWindow(QtWidgets.QMainWindow):
                     "starting": "启动中",
                     "unknown": "待核对",
                 }.get(self.item["status"], self.item["status"])
+                yd = self.item["profile"]["mode"] == "yd_test_execution"
+                environment = "易达公共测试" if yd else "历史回放"
+                self.setWindowTitle("Option Arb · 策略终端 | " + environment)
+                if yd and self.item["status"] == "completed":
+                    status = "测试完成"
                 self.runtime_status.setText(
-                    f"历史模拟 | {self.item['account']} | {status} | {clock}\n"
-                    f"新开仓：{'暂停' if s['paused'] else '启用'}    历史时间：{'暂停' if s['clock_paused'] else '推进'}    "
-                    f"委托 {s['orders']} / 成交 {s['fills']} / 持仓组合 {s['active_combos']} / 对账 {s['reconciliations']}    门禁 {s['gate']}"
+                    f"{environment} | {self.item['account']} | {status} | {clock}\n"
+                    f"新开仓：{'暂停' if s['paused'] else '启用'}    "
+                    f"委托 {s['orders']} / 成交 {s['fills']} / 持仓组 {s['active_combos']} / 对账 {s['reconciliations']}    门禁 {s['gate']}"
+                    + (f"    柜台交易日 {s.get('trading_day', '—')}" if yd else "")
                 )
+
+                def amount(key):
+                    value = s.get(key)
+                    return "—" if value is None else f"¥{value:,.2f}"
+
                 self.capital.setText(
-                    f"权益 ¥{s['equity']:,.2f}    保证金 ¥{s['margin']:,.2f}    可用 ¥{s['available']:,.2f}\n"
-                    f"冻结 ¥{s['frozen']:,.2f}    手续费 ¥{s['fees']:,.2f}    利息 ¥{s['interest']:,.2f}    压力可用 ¥{s['stress_available']:,.2f}"
-                    + ("    估值含陈旧报价" if s["valuation_stale"] else "")
+                    f"权益 {amount('equity')}    保证金 {amount('margin')}    可用 {amount('available')}\n"
+                    f"冻结 {amount('frozen')}    手续费 {amount('fees')}    利息 {amount('interest')}    压力可用 {amount('stress_available')}"
+                    + ("    易达独立账户视图；—表示未提供" if yd else "")
+                    + ("    资金/估值待更新" if s["valuation_stale"] else "")
+                )
+                self.environment_note.setText(
+                    "易达供应商公共测试；铜期货单手执行验证，不是IM/MO套利。时间为核心观察时刻，资金为SDK独立查询；账户共享，非本策略独占。"
+                    if yd
+                    else "真实历史CSV，成交为概率模型模拟结果；完成状态以核心独立核对为准。"
                 )
         self._availability()
 
@@ -489,8 +550,14 @@ class TerminalWindow(QtWidgets.QMainWindow):
         )
         # 终态回执之后还需收到更新快照，避免用撤单前的旧状态继续操作。
         synchronized = running and self.item["snapshot"]["seq"] > self.reply_sequence
-        for button in self.control_buttons.values():
-            button.setEnabled(bool(synchronized and not self.control_waiting))
+        yd = self.item and self.item["profile"]["mode"] == "yd_test_execution"
+        for action, button in self.control_buttons.items():
+            allowed = not (yd and action in ("pause_replay", "resume_replay"))
+            if yd and self.item.get("snapshot"):
+                allowed = allowed and self.item["snapshot"].get("ready", False)
+            button.setEnabled(
+                bool(synchronized and allowed and not self.control_waiting)
+            )
         active = any(
             status in ("starting", "running", "unknown")
             for _, status in getattr(self, "listed", [])

@@ -61,7 +61,7 @@ class ManagementClient:
 
 class StrategyGateway(BaseGateway):
     default_name = "OPTION_ARB"
-    exchanges = [Exchange.CFFEX]
+    exchanges = [Exchange.CFFEX, Exchange.SHFE, Exchange.INE]
     default_setting = {}
 
     def __init__(self, event_engine, gateway_name):
@@ -252,6 +252,10 @@ class StrategyGateway(BaseGateway):
     @staticmethod
     def timestamp(event):
         # 交易所历史时刻固定为中国时区，不随桌面所在地发生偏移。
+        if "wall_ms" in event:
+            return datetime.fromtimestamp(
+                event["wall_ms"] / 1000, timezone(timedelta(hours=8))
+            )
         day = datetime.strptime(str(event["day"]), "%Y%m%d").replace(
             tzinfo=timezone(timedelta(hours=8))
         )
@@ -262,20 +266,23 @@ class StrategyGateway(BaseGateway):
     def _apply(self, event, item):
         kind = event["type"]
         if kind == "hello":
-            if event.get("schema") != 1 or event.get("environment") != "historical":
+            if (
+                event.get("schema") != 1
+                or event.get("environment") != item["profile"]["mode"]
+            ):
                 raise ValueError("管理协议版本或运行环境不匹配")
         elif kind == "contract":
             self.contracts[event["instrument"]] = event
             self.on_contract(
                 ContractData(
                     symbol=event["symbol"],
-                    exchange=Exchange.CFFEX,
+                    exchange=Exchange(event.get("exchange", "CFFEX")),
                     name=event["symbol"],
                     product=Product.FUTURES
-                    if event["instrument"] == 1
+                    if event.get("product") == "futures" or event["instrument"] == 1
                     else Product.OPTION,
                     size=event["multiplier"],
-                    pricetick=0.2,
+                    pricetick=event.get("tick_size", 0.2),
                     gateway_name=self.gateway_name,
                 )
             )
@@ -284,7 +291,9 @@ class StrategyGateway(BaseGateway):
             identity = item["id"] + "." + event["session"] + "." + event["reference"]
             common = dict(
                 symbol=symbol,
-                exchange=Exchange.CFFEX,
+                exchange=Exchange(
+                    self.contracts[event["instrument"]].get("exchange", "CFFEX")
+                ),
                 orderid=identity,
                 direction=Direction.LONG if event["side"] == 0 else Direction.SHORT,
                 offset=[Offset.OPEN, Offset.CLOSETODAY, Offset.CLOSEYESTERDAY][
@@ -302,13 +311,17 @@ class StrategyGateway(BaseGateway):
                     Status.PARTTRADED,
                     Status.ALLTRADED,
                     Status.CANCELLED,
+                    Status.REJECTED,
+                    Status.SUBMITTING,
                 ]
                 self.on_order(
                     OrderData(
                         **common,
                         traded=event["filled"],
                         status=states[event["state"]],
-                        reference="历史模拟",
+                        reference="易达公共测试"
+                        if item["profile"]["mode"] == "yd_test_execution"
+                        else "历史模拟",
                     )
                 )
             else:
@@ -319,7 +332,9 @@ class StrategyGateway(BaseGateway):
         elif kind == "snapshot":
             current = {}
             for position in event["positions"]:
-                symbol = self.contracts[position["instrument"]]["symbol"]
+                contract = self.contracts[position["instrument"]]
+                symbol = contract["symbol"]
+                position = dict(position, exchange=contract.get("exchange", "CFFEX"))
                 quantity = position["quantity"]
                 direction = Direction.LONG if quantity >= 0 else Direction.SHORT
                 if quantity:
@@ -331,7 +346,11 @@ class StrategyGateway(BaseGateway):
                 self.on_position(
                     PositionData(
                         symbol=symbol,
-                        exchange=Exchange.CFFEX,
+                        exchange=Exchange(
+                            (current.get(key) or self.previous_positions[key])[
+                                "exchange"
+                            ]
+                        ),
                         direction=direction,
                         volume=abs(position.get("quantity", 0)),
                         price=position.get("price", 0),
@@ -339,12 +358,16 @@ class StrategyGateway(BaseGateway):
                     )
                 )
             self.previous_positions = current
+            if event.get("funds_valid") is False:
+                return
             account = AccountData(
                 accountid=item["account"],
                 balance=event["equity"],
-                frozen=event["frozen"],
+                frozen=event["frozen"] or 0,
                 gateway_name=self.gateway_name,
             )
+            # VeighNa构造时要求数值，展示仍保留不可用为None，不伪造冻结为0。
+            account.frozen = event["frozen"]
             account.available = event["available"]
             account.margin = event["margin"]
             account.interest = event["interest"]

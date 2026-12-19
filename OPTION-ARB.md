@@ -1,6 +1,6 @@
 # Option Arb Terminal
 
-本仓是VeighNa社区版的个人定制分支，用于期货期权组合策略的桌面管理终端。已接入现有C++历史市场，可查看委托、成交、持仓、资金及执行组合控制；Windows经SSH管理Ubuntu历史进程的断连恢复已验证，尚未完成实盘验收。
+本仓是VeighNa社区版的个人定制分支，用于期货期权组合策略的桌面管理终端。已接入现有C++历史市场，可查看委托、成交、持仓、资金及执行组合控制；Windows经SSH管理Ubuntu历史及易达公共测试，已验证远程报撤开平、资金和带仓关闭重连；私人实盘仍另验。
 
 ## 仓库与基线
 
@@ -29,7 +29,7 @@ Windows桌面终端管理Linux上的现有C++策略：
 
 ## 实施与验证
 
-先固定Python/GUI依赖，启动原生桌面窗口与自有应用；再用已有真实CSV贯穿核心事件、桌面显示和控制回执。随后验证Windows→Linux远程、断线重连、事件缺口、过期命令和易达公共环境。CTP、股指三腿真实对账及生产恢复分别验收。
+先固定Python/GUI依赖，启动原生桌面窗口与自有应用；再用已有真实CSV贯穿核心事件、桌面显示和控制回执。已验证Windows→Linux远程、断线重连、过期命令和易达公共执行环境。CTP、股指三腿真实对账及生产恢复分别验收。
 
 当前已安装隔离依赖并运行原生桌面窗口，历史数据经C++策略与模拟市场产生真实回放事件。没有连接私人或生产柜台，未修改开平仓价格/概率算法；不能把历史验证当作实盘验收。
 
@@ -63,4 +63,19 @@ py -3.13 -m venv build/terminal-venv
 ./build/terminal-venv/Scripts/python.exe tests/verify_remote_history.py --connection D:/workspace/personal/option-combo-arb/build/terminal-linux-validation/connection.local.json --ssh-key D:/workspace/personal/option-combo-arb/build/terminal-linux-validation/client_key --known-hosts D:/workspace/personal/option-combo-arb/build/terminal-linux-validation/known_hosts --evidence build/remote-history-check.json
 ```
 
-命令针对当前WSL测试端口，测试密钥及行情不随仓库提供。支持暂停新开仓、首单观察断点、撤单、组合退出和独立归零；重复请求幂等，断线不重发未知控制。资金available采用核心字段，未提供的逐腿浮盈/昨仓/冻结不显示默认零。当前仅历史固定阈值IM/MO，不支持从本窗口切换易达/CTP实盘或编辑滚动规则。
+命令针对当前WSL测试端口，测试密钥及行情不随仓库提供。支持暂停新开仓、首单观察断点、撤单、组合退出和独立归零；重复请求幂等，断线不重发未知控制。资金available采用核心字段，未提供的逐腿浮盈/昨仓/冻结不显示默认零。支持历史固定阈值IM/MO与易达供应商公共测试切换；私人/生产CTP或易达账户及滚动规则编辑尚未开放。
+
+
+## 易达公共测试使用
+
+Linux管理服务增加`--yd-template /home/loongx/option-arb-lab/yd-public.local.ini`；SDK与公共授权资料留服务器。已有WSL服务已启用。账户不是用户私人账户；本次公共环境仅SHFE/INE，无IF/IO、IH/HO、IM/MO，因此使用cu2701单手验收执行链路。
+
+界面选择“易达公共测试” → “连接易达测试（暂停开仓）” → 初始化和独立对账就绪 → “恢复新开仓”（被动挂单） → “撤销在途委托” → “恢复新开仓”（买开） → “平仓并核对”。运行最长5—120秒可配置，到期自动清理；挂单最长30秒、撤单后独立等待8秒。该流程是通讯验收，不是股指套利策略收益测试。
+
+历史参数在易达模式隐藏；切回历史后恢复。环境草稿只影响下一次启动，不修改现有运行。资金取易达独立账户视图；共享账户总保证金不等于本次合约保证金，cu2701归零后总保证金仍可非零。未提供的冻结、借贷利息、压力可用显示“—”。完整启动、字段和恢复说明：主项目`docs/veighna-terminal.md`。
+
+```powershell
+./build/terminal-venv/Scripts/python.exe tests/verify_remote_yd.py --connection D:/workspace/personal/option-combo-arb/build/terminal-linux-validation/connection.local.json --evidence build/remote-yd-check.json --execute-public-test
+```
+
+已有SSH隧道且无其他活动运行时执行；会向公共测试柜台发单。加`--timeout-cleanup`复验30秒挂单自动撤单归零。正常测试使用真实VeighNa MainEngine/EventEngine，带仓重建终端、验证PID不变、成交去重和账户缓存，不手工补上游字段。真实可见窗口亦已逐步完成3报1撤2成交与归零。
