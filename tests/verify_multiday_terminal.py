@@ -27,6 +27,7 @@ from vnpy.trader.ui import create_qapp
 from option_arb_terminal.gateway import StrategyGateway, ManagementClient
 from option_arb_terminal.cache import install_cache_reset
 from option_arb_terminal.window import TerminalWindow
+from option_arb_terminal.profit import profit_breakdown
 
 app = create_qapp("多日端到端验证")
 events = EventEngine()
@@ -45,7 +46,7 @@ def wait(predicate, label, timeout=120):
         if predicate():
             return
         time.sleep(0.025)
-    raise AssertionError("超时：" + label)
+    raise AssertionError("超时：" + label + "；界面回执：" + window.receipt.text())
 
 
 def messages():
@@ -60,19 +61,45 @@ try:
         args.first in window.defaults["days"]
         and args.through in window.defaults["days"]
     )
+    wait(
+        lambda: window.start_button.isEnabled() and window.item is not None,
+        "界面运行状态与启动按钮就绪",
+    )
     previous = gateway.selected
     window.editors["start"].setText(args.first)
     window.editors["end"].setText(args.through)
     window.editors["speed"].setText("0")
     window.start_button.click()
-    wait(lambda: gateway.selected != previous, "界面创建新运行")
+    wait(lambda: gateway.selected != previous, "界面创建新运行", 15)
     run = gateway.selected
     wait(
-        lambda: window.item and window.item["status"] in ("completed", "failed"),
+        lambda: (
+            window.item
+            and window.item["id"] == run
+            and window.item["status"] in ("completed", "failed")
+        ),
         "多日运行结束",
         180,
     )
     assert window.item["status"] == "completed", window.item.get("error")
+    profit = profit_breakdown(window.item)
+    assert profit is not None
+    wait(
+        lambda: f"{profit['net']:+,.2f}" in window.profit.headline.text(),
+        "净收益已显示",
+    )
+    for key, (_, label) in window.profit.fields.items():
+        expected = (
+            f"{profit[key]:+.4f}%" if key == "return_percent" else f"{profit[key]:,.2f}"
+        )
+        assert expected in label.text(), (key, label.text())
+    # 左侧是下次启动配置，编辑它不能改变已运行账户的收益分母。
+    window.editors["initial_yuan"].setText("999999")
+    original_profit = window.profit.headline.text()
+    wait(lambda: gateway.ready, "配置编辑后继续接收真实状态")
+    assert profit_breakdown(window.item) == profit
+    assert window.profit.headline.text() == original_profit
+
     wait(lambda: any("行情回放结束" in s for s in messages()), "结束日志显示")
     snapshot = window.item["snapshot"]
     wait(lambda: len(engine.get_all_trades()) == snapshot["fills"], "成交缓存追上核心")
@@ -139,6 +166,32 @@ try:
         window.monitors["日志"].item(row, 0).text().startswith("2026-05-")
         for row in range(window.monitors["日志"].rowCount())
     )
+    assert f"{profit['net']:+,.2f}" in window.profit.headline.text()
+    shared = [
+        r
+        for r in client.request("/api/state")["runs"]
+        if r["profile"]["mode"] == "yd_test_execution"
+    ]
+    if shared:
+        gateway.submit_task("select", shared[-1]["id"])
+        wait(
+            lambda: (
+                window.item
+                and window.item["id"] == shared[-1]["id"]
+                and "共享账户" in window.profit.period.text()
+            ),
+            "共享账户不误计策略收益",
+        )
+        assert window.profit.headline.text() == "总盈亏 —"
+        gateway.submit_task("select", run)
+        wait(
+            lambda: (
+                window.item
+                and window.item["id"] == run
+                and f"{profit['net']:+,.2f}" in window.profit.headline.text()
+            ),
+            "历史收益恢复",
+        )
     window.tabs.setCurrentWidget(window.monitors["日志"])
     app.processEvents()
     evidence.parent.mkdir(parents=True, exist_ok=True)
@@ -157,6 +210,8 @@ try:
         "overnight": overnight,
         "reconnect_no_duplicate_fills_or_logs": True,
         "qt_tables_checked": True,
+        "profit": {key: str(value) for key, value in profit.items()},
+        "shared_account_profit_unavailable_checked": bool(shared),
     }
     evidence.write_text(
         json.dumps(proof, ensure_ascii=False, indent=2), encoding="utf8"

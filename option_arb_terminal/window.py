@@ -15,6 +15,7 @@ from vnpy.trader.ui.widget import (
     LogMonitor,
 )
 from vnpy.trader.utility import TEMP_DIR
+from .profit import ProfitSummary
 from .gateway import (
     EVENT_STATE,
     EVENT_DEFAULTS,
@@ -316,6 +317,8 @@ class TerminalWindow(QtWidgets.QMainWindow):
         self.capital.setWordWrap(True)
         self.capital.setStyleSheet("font-size:15px;padding:10px;background:#25364a")
         view.addWidget(self.capital)
+        self.profit = ProfitSummary()
+        view.addWidget(self.profit)
 
     def _build_monitors(self, view):
         tabs = QtWidgets.QTabWidget()
@@ -348,7 +351,7 @@ class TerminalWindow(QtWidgets.QMainWindow):
         self.audit = QtWidgets.QPlainTextEdit()
         self.audit.setReadOnly(True)
         self.audit.setMaximumBlockCount(500)
-        self.audit.setMaximumHeight(140)
+        self.audit.setMaximumHeight(85)
         self.audit.setAccessibleName("控制回执历史")
         view.addWidget(self.audit)
         self.environment_note = QtWidgets.QLabel(
@@ -514,6 +517,7 @@ class TerminalWindow(QtWidgets.QMainWindow):
             self.runtime_status.setText("正在同步运行状态")
             self.actual_speed.setText("当前：—")
             self.capital.setText("账户权益 —    保证金 —    可用资金 —")
+            self.profit.reset()
         elif event.type == EVENT_RESULT:
             if data["status"] in ("completed", "rejected", "failed", "unknown"):
                 self.control_waiting = False
@@ -585,11 +589,13 @@ class TerminalWindow(QtWidgets.QMainWindow):
                     return "—" if value is None else f"¥{value:,.2f}"
 
                 self.capital.setText(
-                    f"权益 {amount('equity')}    保证金 {amount('margin')}    可用 {amount('available')}\n"
-                    f"冻结 {amount('frozen')}    手续费 {amount('fees')}    利息 {amount('interest')}    压力可用 {amount('stress_available')}"
+                    f"权益 {amount('equity')}    保证金 {amount('margin')}    可用 {amount('available')}    "
+                    f"冻结 {amount('frozen')}    压力可用 {amount('stress_available')}"
+                    + (f"    柜台手续费 {amount('fees')}" if yd else "")
                     + ("    易达独立账户视图；—表示未提供" if yd else "")
                     + ("    资金/估值待更新" if s["valuation_stale"] else "")
                 )
+                self.profit.update_run(self.item, clock)
                 run_status = (self.item["id"], self.item["status"])
                 if run_status != self.reported_run_status:
                     self.reported_run_status = run_status
