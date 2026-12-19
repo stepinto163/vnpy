@@ -98,6 +98,7 @@ class TerminalWindow(QtWidgets.QMainWindow):
         self.control_waiting = False
         self.reply_sequence = 0
         self.defaults = None
+        self.reported_run_status = None
         self.editors = {}
         self.control_buttons = {}
         self.monitors = {}
@@ -233,7 +234,8 @@ class TerminalWindow(QtWidgets.QMainWindow):
         self.configuration_footer.addWidget(save)
         self.start_button = QtWidgets.QPushButton("开始回测")
         self.start_button.setStyleSheet(
-            "background:#175f9e;color:white;padding:9px;font-weight:600"
+            "QPushButton {background:#175f9e;color:white;padding:9px;font-weight:600;}"
+            "QPushButton:disabled {background:#364353;color:#a3abb5;}"
         )
         self.start_button.clicked.connect(self.start_run)
         self.start_button.setEnabled(False)
@@ -486,6 +488,9 @@ class TerminalWindow(QtWidgets.QMainWindow):
             self.item = None
             self.control_waiting = False
             self.reply_sequence = 0
+            self.reported_run_status = None
+            self.audit.clear()
+            self.receipt.setText("正在同步运行状态")
             self.runtime_status.setText("正在同步运行状态")
             self.actual_speed.setText("当前：—")
             self.capital.setText("账户权益 —    保证金 —    可用资金 —")
@@ -565,6 +570,15 @@ class TerminalWindow(QtWidgets.QMainWindow):
                     + ("    易达独立账户视图；—表示未提供" if yd else "")
                     + ("    资金/估值待更新" if s["valuation_stale"] else "")
                 )
+                run_status = (self.item["id"], self.item["status"])
+                if run_status != self.reported_run_status:
+                    self.reported_run_status = run_status
+                    if self.item["status"] == "completed":
+                        self.message(f"{environment}已结束；仍持有 {s['active_combos']} 组" if s["active_combos"] else f"{environment}已结束；本次持仓已归零")
+                    elif self.item["status"] == "running":
+                        self.message(f"{environment}已启动；" + strategy_state)
+                    elif self.item["status"] in ("failed", "unknown"):
+                        self.message("运行异常，需核对当前委托与持仓")
                 self.environment_note.setText(
                     "易达供应商公共测试；铜期货单手执行验证，不是IM/MO套利。时间为核心观察时刻，资金为SDK独立查询；账户共享，非本策略独占。"
                     if yd
