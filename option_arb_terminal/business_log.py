@@ -27,6 +27,8 @@ class BusinessLog:
             "starting": "启动中",
             "running": "运行中",
             "completed": "进程正常结束",
+            "stopping": "正在停止回测并保存结果",
+            "stopped": "回测已停止（部分结果）；原持仓和委托保留",
             "failed": "运行失败",
             "unknown": "运行状态待核查",
         }.get(status, status)
@@ -105,7 +107,8 @@ class BusinessLog:
         if event.get("finished") and not previous.get("finished"):
             self.emit(
                 prefix
-                + f"行情回放结束 · 委托{event['orders']}笔 / 成交{event['fills']}条 / 未平组合{event['active_combos']}组；未平仓保留估值",
+                + ("回测中途停止" if event.get("stop_requested") else "行情回放结束")
+                + f" · 委托{event['orders']}笔 / 成交{event['fills']}条 / 未平组合{event['active_combos']}组；未平仓保留估值",
                 event,
             )
         self.snapshot = event

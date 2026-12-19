@@ -255,6 +255,12 @@ class TerminalWindow(QtWidgets.QMainWindow):
         self.start_button.clicked.connect(self.start_run)
         self.start_button.setEnabled(False)
         self.configuration_footer.addWidget(self.start_button)
+        self.start_button.setToolTip("按左侧配置创建全新回测：重置行情时间、模拟资金、持仓和委托；保留旧运行记录。")
+        self.stop_button = QtWidgets.QPushButton("停止回测")
+        self.stop_button.setEnabled(False)
+        self.stop_button.setToolTip("停止所选历史回测并保存当前结果；不撤单、不强平，不影响其他运行。")
+        self.stop_button.clicked.connect(self.stop_replay)
+        self.configuration_footer.addWidget(self.stop_button)
         self.dataset = QtWidgets.QLabel("等待服务提供可用数据与配置")
         self.dataset.setWordWrap(True)
         self.configuration_footer.addWidget(self.dataset)
@@ -441,6 +447,18 @@ class TerminalWindow(QtWidgets.QMainWindow):
         except Exception as error:
             self.message(str(error))
 
+    def stop_replay(self):
+        if not self.item:
+            return
+        try:
+            self.gateway.submit_task(
+                "stop_replay", {"request_id": str(uuid.uuid4()), "run": self.item["id"]}
+            )
+            self.stop_button.setEnabled(False)
+            self.message("已请求停止回测，等待服务保存结果并确认进程结束")
+        except Exception as error:
+            self.message(str(error))
+
     def select_run(self):
         try:
             self.gateway.submit_task("select", self.run_choice.currentData())
@@ -547,18 +565,23 @@ class TerminalWindow(QtWidgets.QMainWindow):
                 self.run_choice.blockSignals(True)
                 self.run_choice.clear()
                 for key, status in items:
-                    label = {"running": "运行中", "completed": "已结束", "starting": "启动中", "failed": "失败", "unknown": "待核对"}.get(status, status)
+                    label = {"running": "运行中", "completed": "已结束", "starting": "启动中", "failed": "失败", "unknown": "待核对", "stopping": "正在停止", "stopped": "已停止（部分回测）"}.get(status, status)
                     self.run_choice.addItem(key + " | " + label, key)
                 self.run_choice.blockSignals(False)
             index = self.run_choice.findData(data["selected"])
             if index >= 0:
                 self.run_choice.setCurrentIndex(index)
+            if self.item and not self.item.get("snapshot"):
+                label = {"starting": "正在加载历史数据", "stopping": "正在停止并保存结果", "stopped": "已停止（尚未处理行情）", "failed": "运行失败"}.get(self.item["status"], self.item["status"])
+                self.runtime_status.setText(label)
             if self.item and self.item.get("snapshot"):
                 s = self.item["snapshot"]
                 clock = self.gateway.timestamp(s).strftime("%Y-%m-%d %H:%M:%S.%f")
                 status = {
                     "running": "运行中",
                     "completed": "回放结束",
+                    "stopping": "正在停止并保存结果",
+                    "stopped": "已停止（部分回测）",
                     "failed": "失败",
                     "starting": "启动中",
                     "unknown": "待核对",
@@ -575,7 +598,7 @@ class TerminalWindow(QtWidgets.QMainWindow):
                 self.control_buttons["resume"].setText("继续测试" if yd else "继续策略")
                 strategy_state = "已暂停（观察模式）" if s["paused"] else "运行中"
                 if self.item["status"] not in ("running", "starting"):
-                    strategy_state = "已结束" if self.item["status"] == "completed" else "已停止，需核对"
+                    strategy_state = "已结束" if self.item["status"] == "completed" else "已停止" if self.item["status"] == "stopped" else "正在停止" if self.item["status"] == "stopping" else "已停止，需核对"
                 gate = {"trading": "正常", "recovering": "待核对", "halted": "已阻止交易"}.get(s["gate"], s["gate"])
                 self.runtime_status.setText(
                     f"{environment} | {self.item['account']} | {status} | {clock}\n"
@@ -601,6 +624,8 @@ class TerminalWindow(QtWidgets.QMainWindow):
                     self.reported_run_status = run_status
                     if self.item["status"] == "completed":
                         self.message(f"{environment}已结束；仍持有 {s['active_combos']} 组" if s["active_combos"] else f"{environment}已结束；本次持仓已归零")
+                    elif self.item["status"] == "stopped":
+                        self.message("本轮已停止，结果保留；点击“重新回测”按左侧配置从头运行，账户与行情时间重新初始化")
                     elif self.item["status"] == "running":
                         self.message(f"{environment}已启动；" + strategy_state)
                     elif self.item["status"] in ("failed", "unknown"):
@@ -634,10 +659,17 @@ class TerminalWindow(QtWidgets.QMainWindow):
             )
         self.speed_button.setEnabled(bool(synchronized and not yd and not self.control_waiting))
         active = any(
-            status in ("starting", "running", "unknown")
+            status in ("starting", "running", "stopping", "unknown")
             for _, status in getattr(self, "listed", [])
         )
         self.start_button.setEnabled(bool(fresh and self.defaults and not active))
+        historical = self.mode.currentIndex() == 0
+        ended = self.item and self.item["status"] in ("completed", "stopped", "failed")
+        self.start_button.setText("重新回测" if historical and ended else "开始回测" if historical else "连接易达测试")
+        self.stop_button.setVisible(historical)
+        self.stop_button.setText("正在停止…" if self.item and self.item["status"] == "stopping" else "停止回测")
+        # 生命周期停止不依赖行情新鲜度，启动中或行情不再更新也应可停止。
+        self.stop_button.setEnabled(bool(fresh and self.item and not yd and self.item["status"] in ("starting", "running")))
 
     def closeEvent(self, event):
         if (

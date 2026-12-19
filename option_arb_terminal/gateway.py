@@ -163,6 +163,9 @@ class StrategyGateway(BaseGateway):
                                     "status": "submitted",
                                 },
                             )
+                        elif kind == "stop_replay":
+                            result = self.client.request("/api/stop-replay", payload)
+                            self.on_event(EVENT_RESULT, result)
                         elif kind == "control":
                             result = self.client.request("/api/control", payload)
                             result["message"] = "命令已提交，等待核心回执"
