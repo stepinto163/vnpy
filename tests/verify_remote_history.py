@@ -49,7 +49,7 @@ def tunnel():
         "-o",
         "ServerAliveInterval=5",
         "-L",
-        "127.0.0.1:8790:127.0.0.1:8789",
+        "127.0.0.1:8791:127.0.0.1:8789",
         "loongx@127.0.0.1",
     ]
     return subprocess.Popen(
@@ -74,6 +74,7 @@ def wait_for(read, predicate, label, timeout=25):
 
 
 connection = json.loads(args.connection.read_text())
+connection["url"] = "http://127.0.0.1:8791"
 client = ManagementClient(**connection)
 ssh = tunnel()
 engine = None
@@ -103,7 +104,7 @@ try:
     )
     profile = dict(defaults["values"])
     profile.update(
-        end=profile["start"], speed=240, start_paused=True, pause_on_order=True
+        end=profile["start"], speed=600, start_paused=False, pause_on_order=False
     )
     request = {"request_id": str(uuid.uuid4()), "profile": profile}
     run = client.request("/api/start", request)["id"]
@@ -116,7 +117,7 @@ try:
     def snapshot():
         return item()["snapshot"]
 
-    def control(action):
+    def control(action, **parameters):
         current = snapshot()
         request = {
             "request_id": str(uuid.uuid4()),
@@ -124,6 +125,7 @@ try:
             "epoch": current["epoch"],
             "session": current["session"],
             "action": action,
+            **parameters,
         }
         response = client.request("/api/control", request)
         assert client.request("/api/control", request)["id"] == response["id"]
@@ -138,22 +140,8 @@ try:
         return result
 
     first = wait_for(snapshot, lambda v: bool(v), "首帧")
-    later = wait_for(
-        snapshot,
-        lambda v: int(v["mono_ns"]) > int(first["mono_ns"]),
-        "暂停新开仓期间行情继续",
-    )
-    assert later["orders"] == 0 and later["paused"]
-    proof["initial_pause_verified"] = True
-    control("resume")
-    wait_for(snapshot, lambda v: v["orders"] == 3 and v["clock_paused"], "首批报单断点")
-    cancelled_session = snapshot()["session"]
-    control("cancel")
-    assert snapshot()["orders"] == 3
-    wait_for(
-        snapshot, lambda v: v["session"] != cancelled_session, "撤单后新组合会话同步"
-    )
-    control("resume")
+    assert not first["paused"]
+    proof["automatic_start_verified"] = True
     wait_for(
         snapshot,
         lambda v: (
@@ -164,8 +152,23 @@ try:
         "完整持仓",
         35,
     )
-    control("pause_replay")
-    held = snapshot()
+    control("pause")
+    paused = wait_for(snapshot, lambda v: v["paused"], "观察模式生效")
+    control("speed", speed=0.1)
+    slow = wait_for(snapshot, lambda v: v.get("speed") == 0.1, "十分之一倍速生效")
+    time.sleep(1)
+    later = snapshot()
+    assert later["orders"] == paused["orders"]
+    assert int(later["mono_ns"]) >= int(slow["mono_ns"])
+    proof["slow_speed"] = {"speed": later["speed"], "before_ns": slow["mono_ns"], "after_ns": later["mono_ns"]}
+    control("speed", speed=60)
+    held = wait_for(snapshot, lambda v: v.get("speed") == 60 and int(v["mono_ns"]) > int(paused["mono_ns"]), "观察期间行情继续")
+    assert held["orders"] == paused["orders"]
+    proof["observation_continues_market"] = True
+    control("resume")
+    wait_for(snapshot, lambda v: not v["paused"], "继续策略")
+    control("pause")
+    held = wait_for(snapshot, lambda v: v["paused"], "再次进入观察模式")
     try:
         client.request(
             "/api/control",
@@ -192,7 +195,6 @@ try:
         k: held[k]
         for k in ("orders", "fills", "positions", "equity", "available", "margin")
     }
-    control("resume_replay")
     before = snapshot()
     pid = item()["pid"]
     ssh.terminate()
@@ -242,7 +244,7 @@ try:
         "before_ns": before["mono_ns"],
         "after_ns": after["mono_ns"],
     }
-    control("pause_replay")
+    control("cancel")
     control("exit")
     flat = wait_for(
         snapshot,
@@ -271,6 +273,7 @@ try:
         )
     }
     print("CONTROLS_RECONNECT_AND_FLAT_VERIFIED", flush=True)
+    control("speed", speed=0)
     final = wait_for(
         item, lambda v: v["status"] in ("completed", "failed"), "完整历史运行结束", 220
     )

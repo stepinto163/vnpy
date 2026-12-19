@@ -19,8 +19,8 @@
 
 Windows桌面终端管理Linux上的现有C++策略：
 
-1. 环境与账号：历史回放、公共测试、生产档案；行情和交易通道分别选择；保存草稿、校验和生效版本明确。
-2. 策略管理：组合、品种、行权价、动态开平阈值、暂停新开仓、撤单、组合退出及执行回执。
+1. 环境与账号：历史回放、公共测试、生产档案；行情和交易通道分别选择；保存配置，区分下次启动参数与当前运行。
+2. 策略管理：组合、品种、行权价、动态开平阈值、暂停策略（观察模式）、撤单、组合退出及执行回执。
 3. 交易监视：复用VeighNa委托、成交、行情、持仓和日志组件，数据来自核心事件与独立核对。
 4. 资金风险：权益、保证金、权利金、冻结、可用、利息、压力资金及报价有效性；保留真实柜台值与策略估值口径。
 5. 历史研究：连接现有历史市场运行器，展示完整报单、成交、资金和对账，不另写一套交易逻辑。
@@ -48,7 +48,7 @@ py -3.13 -m venv build/terminal-venv
 ./build/terminal-venv/Scripts/python.exe run_option_arb.py
 ```
 
-桌面连接独立管理服务；填写服务地址与管理令牌，或使用`--connection <本机连接JSON>`。配置草稿保存在build/terminal-state/.vntrader，不含令牌。关闭终端不停止服务端回放。
+桌面连接独立管理服务；填写服务地址与管理令牌，或使用`--connection <本机连接JSON>`。配置保存在build/terminal-state/.vntrader，不含令牌。关闭终端不停止服务端回放。
 
 本轮WSL环境已建SSH回环端口2223、Linux管理端口8789、Windows转发8790。完整数据准备/编译/服务启动/隧道及故障边界见主项目`D:/workspace/personal/option-combo-arb/docs/veighna-terminal.md`。真实托管机房仍需单独验收。
 
@@ -56,26 +56,41 @@ py -3.13 -m venv build/terminal-venv
 
 - gateway.py：后台HTTP、断连识别、序号补齐、标准VeighNa事件映射；不在Qt线程等待网络。
 - cache.py：切换运行/重建连接时清除本适配器的OMS缓存，避免旧仓位残留。
-- window.py：环境草稿、启动、暂停、撤单、退出回执及VeighNa交易监视器；不实现第二套策略。
-- tests/verify_remote_history.py：真实历史数据、Linux核心、SSH隧道、VeighNa缓存的一体化检查；会中断自己创建的测试隧道，需要端口空闲，不能与手工隧道并开。
+- window.py：配置、启动、暂停、撤单、退出回执及VeighNa交易监视器；不实现第二套策略。
+- tests/verify_remote_history.py：真实历史数据、Linux核心、SSH隧道、VeighNa缓存的一体化检查；会中断自己创建的测试隧道，测试专用Windows转发端口8791需空闲，不中断手工8790隧道。
 
 ```powershell
 ./build/terminal-venv/Scripts/python.exe tests/verify_remote_history.py --connection D:/workspace/personal/option-combo-arb/build/terminal-linux-validation/connection.local.json --ssh-key D:/workspace/personal/option-combo-arb/build/terminal-linux-validation/client_key --known-hosts D:/workspace/personal/option-combo-arb/build/terminal-linux-validation/known_hosts --evidence build/remote-history-check.json
 ```
 
-命令针对当前WSL测试端口，测试密钥及行情不随仓库提供。支持暂停新开仓、首单观察断点、撤单、组合退出和独立归零；重复请求幂等，断线不重发未知控制。资金available采用核心字段，未提供的逐腿浮盈/昨仓/冻结不显示默认零。支持历史固定阈值IM/MO与易达供应商公共测试切换；私人/生产CTP或易达账户及滚动规则编辑尚未开放。
+命令针对当前WSL测试端口，测试密钥及行情不随仓库提供。支持暂停策略（观察模式）、运行中倍速、撤单、组合退出和独立归零；重复请求幂等，断线不重发未知控制。资金available采用核心字段，未提供的逐腿浮盈/昨仓/冻结不显示默认零。支持历史固定阈值IM/MO与易达供应商公共测试切换；私人/生产CTP或易达账户及滚动规则编辑尚未开放。
 
 
 ## 易达公共测试使用
 
 Linux管理服务增加`--yd-template /home/loongx/option-arb-lab/yd-public.local.ini`；SDK与公共授权资料留服务器。已有WSL服务已启用。账户不是用户私人账户；本次公共环境仅SHFE/INE，无IF/IO、IH/HO、IM/MO，因此使用cu2701单手验收执行链路。
 
-界面选择“易达公共测试” → “连接易达测试（暂停开仓）” → 初始化和独立对账就绪 → “恢复新开仓”（被动挂单） → “撤销在途委托” → “恢复新开仓”（买开） → “平仓并核对”。运行最长5—120秒可配置，到期自动清理；挂单最长30秒、撤单后独立等待8秒。该流程是通讯验收，不是股指套利策略收益测试。
+界面选择“易达公共测试” → “连接易达测试” → 初始化和独立对账就绪 → “继续测试”（被动挂单） → “撤销委托” → “继续测试”（买开） → “全部平仓”。运行最长5—120秒可配置，到期自动清理；挂单最长30秒、撤单后独立等待8秒。该流程是通讯验收，不是股指套利策略收益测试。
 
-历史参数在易达模式隐藏；切回历史后恢复。环境草稿只影响下一次启动，不修改现有运行。资金取易达独立账户视图；共享账户总保证金不等于本次合约保证金，cu2701归零后总保证金仍可非零。未提供的冻结、借贷利息、压力可用显示“—”。完整启动、字段和恢复说明：主项目`docs/veighna-terminal.md`。
+历史参数在易达模式隐藏；切回历史后恢复。配置只影响下一次启动，不修改现有运行。资金取易达独立账户视图；共享账户总保证金不等于本次合约保证金，cu2701归零后总保证金仍可非零。未提供的冻结、借贷利息、压力可用显示“—”。完整启动、字段和恢复说明：主项目`docs/veighna-terminal.md`。
 
 ```powershell
 ./build/terminal-venv/Scripts/python.exe tests/verify_remote_yd.py --connection D:/workspace/personal/option-combo-arb/build/terminal-linux-validation/connection.local.json --evidence build/remote-yd-check.json --execute-public-test
 ```
 
 已有SSH隧道且无其他活动运行时执行；会向公共测试柜台发单。加`--timeout-cleanup`复验30秒挂单自动撤单归零。正常测试使用真实VeighNa MainEngine/EventEngine，带仓重建终端、验证PID不变、成交去重和账户缓存，不手工补上游字段。真实可见窗口亦已逐步完成3报1撤2成交与归零。
+
+## 回测和策略控制（2026-12-19修订）
+
+选择历史回放、设置参数，点击**开始回测**即可连续运行；不再有启动暂停或首批报单断点勾选项。旧保存配置中的暂停选项自动忽略，服务拒绝旧客户端显式开启这两个选项。
+
+- **保存配置**：下次启动时使用，不修改运行中参数。启动和保存按钮固定在左侧底部。
+- **暂停策略**：进入观察模式，停止自动开仓、补腿、撤单和平仓；行情、已有委托回报、持仓、资金、对账继续。未成交委托仍可能成交。
+- **继续策略**：基于当前状态继续，不重置回测、不重发已成交订单，原有风控和期限仍适用。
+- **撤销委托**：进入观察模式，撤本次运行全部在途；不等于平仓。
+- **全部平仓**：进入观察模式，人工执行本次运行的全部持仓退出；独立对账后才显示完成。
+- **回放速度／应用倍速**：1×原速、0.1×慢放、600×快放、0最快；顶部“当前”显示实际生效值。只改变观察速度，不改变模拟延迟和成交概率。
+
+回放时钟冻结不作为日常按钮。生产行情不能由终端暂停。观察模式停止策略自己的自动风险减仓，资金风险仍显示；柜台／交易所风控不受影响。易达公共通讯测试到期清理仍执行，界面使用“暂停测试／继续测试”，不把cu2701单手验收冒充股指策略。
+
+正常回测与代码断点调试分开，流程参考VeighNa官方CTA回测／策略管理及LEAN显式调试，来源和行为边界见主项目`docs/veighna-terminal.md`。本轮不修改原策略价差、手续费、延迟或概率模型。

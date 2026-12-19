@@ -133,6 +133,12 @@ class TerminalWindow(QtWidgets.QMainWindow):
         splitter = QtWidgets.QSplitter()
         layout.addWidget(splitter, 1)
         self.setCentralWidget(outer)
+        sidebar = QtWidgets.QWidget()
+        sidebar.setMinimumWidth(340)
+        sidebar.setMaximumWidth(420)
+        sidebar_layout = QtWidgets.QVBoxLayout(sidebar)
+        sidebar_layout.setContentsMargins(0, 0, 0, 0)
+        self.configuration_footer = QtWidgets.QVBoxLayout()
         scroll = QtWidgets.QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setMinimumWidth(340)
@@ -143,7 +149,9 @@ class TerminalWindow(QtWidgets.QMainWindow):
         self._build_configuration(left)
         left.addStretch()
         scroll.setWidget(panel)
-        splitter.addWidget(scroll)
+        sidebar_layout.addWidget(scroll, 1)
+        sidebar_layout.addLayout(self.configuration_footer)
+        splitter.addWidget(sidebar)
 
         right = QtWidgets.QWidget()
         view = QtWidgets.QVBoxLayout(right)
@@ -184,8 +192,8 @@ class TerminalWindow(QtWidgets.QMainWindow):
         self.mode.model().item(1).setEnabled(False)
         self.mode.model().item(2).setEnabled(False)
         config.addRow("运行环境", self.mode)
-        self.market_label = QtWidgets.QLabel("historical · 真实历史CSV")
-        self.execution_label = QtWidgets.QLabel("simulated · 独立模拟柜台")
+        self.market_label = QtWidgets.QLabel("历史行情（CSV）")
+        self.execution_label = QtWidgets.QLabel("模拟交易")
         self.market_label.setWordWrap(True)
         self.execution_label.setWordWrap(True)
         config.addRow("行情通道", self.market_label)
@@ -218,25 +226,21 @@ class TerminalWindow(QtWidgets.QMainWindow):
             editor.setObjectName(key)
             self.editors[key] = editor
             config.addRow(label, editor)
-        self.start_paused = QtWidgets.QCheckBox("启动时暂停新开仓")
-        self.start_paused.setChecked(True)
-        self.breakpoint = QtWidgets.QCheckBox("首批报单后暂停历史时间")
-        config.addRow(self.start_paused)
-        config.addRow(self.breakpoint)
         left.addLayout(config)
-        save = QtWidgets.QPushButton("保存环境草稿")
+        save = QtWidgets.QPushButton("保存配置")
         save.clicked.connect(self.save_profile)
-        left.addWidget(save)
-        self.start_button = QtWidgets.QPushButton("启动历史策略")
+        save.setToolTip("保存当前环境与参数，下次启动时使用；不会修改正在运行的策略。")
+        self.configuration_footer.addWidget(save)
+        self.start_button = QtWidgets.QPushButton("开始回测")
         self.start_button.setStyleSheet(
             "background:#175f9e;color:white;padding:9px;font-weight:600"
         )
         self.start_button.clicked.connect(self.start_run)
         self.start_button.setEnabled(False)
-        left.addWidget(self.start_button)
+        self.configuration_footer.addWidget(self.start_button)
         self.dataset = QtWidgets.QLabel("等待服务提供可用数据与配置")
         self.dataset.setWordWrap(True)
-        left.addWidget(self.dataset)
+        self.configuration_footer.addWidget(self.dataset)
         self.mode.currentIndexChanged.connect(self._mode_changed)
         self._mode_changed()
 
@@ -253,12 +257,10 @@ class TerminalWindow(QtWidgets.QMainWindow):
         view.addWidget(self.runtime_status)
         row = QtWidgets.QHBoxLayout()
         actions = [
-            ("pause", "暂停新开仓"),
-            ("resume", "恢复新开仓"),
-            ("cancel", "撤销在途委托"),
-            ("exit", "平仓并核对"),
-            ("pause_replay", "暂停历史时间"),
-            ("resume_replay", "继续历史时间"),
+            ("pause", "暂停策略"),
+            ("resume", "继续策略"),
+            ("cancel", "撤销委托"),
+            ("exit", "全部平仓"),
         ]
         for action, label in actions:
             button = QtWidgets.QPushButton(label)
@@ -267,6 +269,29 @@ class TerminalWindow(QtWidgets.QMainWindow):
             self.control_buttons[action] = button
             row.addWidget(button)
         view.addLayout(row)
+        self.control_buttons["pause"].setToolTip("进入观察模式：行情、已有委托回报和资金更新继续；停止自动报单和撤单。")
+        self.control_buttons["resume"].setToolTip("根据当前行情、持仓和风控状态继续策略，不重新开始回测。")
+        self.playback_panel = QtWidgets.QWidget()
+        playback = QtWidgets.QHBoxLayout(self.playback_panel)
+        playback.setContentsMargins(0, 0, 0, 0)
+        playback.addWidget(QtWidgets.QLabel("回放速度"))
+        self.playback_speed = QtWidgets.QDoubleSpinBox()
+        self.playback_speed.setRange(0, 100000)
+        self.playback_speed.setDecimals(2)
+        self.playback_speed.setSingleStep(0.1)
+        self.playback_speed.setValue(600)
+        self.playback_speed.setSpecialValueText("最快")
+        self.playback_speed.setSuffix(" ×")
+        self.playback_speed.setAccessibleName("运行中回放速度")
+        self.playback_speed.setToolTip("1×为原速，0.1×为十分之一速度，0为最快；不改变模拟下单延迟。")
+        playback.addWidget(self.playback_speed)
+        self.speed_button = QtWidgets.QPushButton("应用倍速")
+        self.speed_button.clicked.connect(lambda: self.control("speed"))
+        playback.addWidget(self.speed_button)
+        self.actual_speed = QtWidgets.QLabel("当前：—")
+        playback.addWidget(self.actual_speed)
+        playback.addStretch()
+        view.addWidget(self.playback_panel)
         self.receipt = QtWidgets.QLabel("控制回执：尚无命令")
         self.receipt.setWordWrap(True)
         self.receipt.setStyleSheet("padding:8px;color:#e6b65e")
@@ -314,16 +339,14 @@ class TerminalWindow(QtWidgets.QMainWindow):
         yd = self.mode.currentIndex() == 1
         for editor in self.editors.values():
             self.configuration_form.setRowVisible(editor, not yd)
-        self.configuration_form.setRowVisible(self.start_paused, not yd)
-        self.configuration_form.setRowVisible(self.breakpoint, not yd)
         self.configuration_form.setRowVisible(self.yd_duration, yd)
         self.market_label.setText(
-            "yd · 公共测试一档" if yd else "historical · 真实历史CSV"
+            "yd · 公共测试一档" if yd else "历史行情（CSV）"
         )
         self.execution_label.setText(
-            "yd · 公共测试001 / cu2701单手" if yd else "simulated · 独立模拟柜台"
+            "yd · 公共测试001 / cu2701单手" if yd else "模拟交易"
         )
-        self.start_button.setText("连接易达测试（暂停开仓）" if yd else "启动历史策略")
+        self.start_button.setText("连接易达测试" if yd else "开始回测")
         if self.defaults:
             self.dataset.setText(
                 self.defaults.get("yd_description", "服务未配置易达")
@@ -357,13 +380,13 @@ class TerminalWindow(QtWidgets.QMainWindow):
                 self.defaults["yd_values"], trading_seconds=self.yd_duration.value()
             )
         result = {key: editor.text().strip() for key, editor in self.editors.items()}
-        result["speed"] = int(result["speed"])
+        result["speed"] = float(result["speed"])
         result.update(
             mode="historical",
             market_channel="historical",
             execution_channel="simulated",
-            start_paused=self.start_paused.isChecked(),
-            pause_on_order=self.breakpoint.isChecked(),
+            start_paused=False,
+            pause_on_order=False,
         )
         return result
 
@@ -379,7 +402,7 @@ class TerminalWindow(QtWidgets.QMainWindow):
                 ),
                 encoding="utf8",
             )
-            self.message("环境草稿已保存；未修改运行中实例，管理令牌未写入草稿")
+            self.message("配置已保存，下次启动时使用；当前运行不变")
         except Exception as error:
             self.message(str(error))
 
@@ -404,9 +427,9 @@ class TerminalWindow(QtWidgets.QMainWindow):
             return
         if action in ("cancel", "exit"):
             text = (
-                "撤销当前组合的在途委托，并暂停新开仓。迟到成交仍可能产生持仓。"
+                "暂停策略并撤销本次运行的全部在途委托。已有持仓保留，迟到成交仍会记账。"
                 if action == "cancel"
-                else "按当前环境有效盘口退出本次持仓，并等待独立核对归零。不会假定全部立即成交。"
+                else "暂停策略并平掉本次运行的全部持仓，等待委托、成交和持仓核对。平仓可能无法立即完成。"
             )
             if (
                 QtWidgets.QMessageBox.question(self, "确认组合操作", text)
@@ -423,6 +446,7 @@ class TerminalWindow(QtWidgets.QMainWindow):
                     "epoch": snap["epoch"],
                     "session": snap["session"],
                     "action": action,
+                    **({"speed": self.playback_speed.value()} if action == "speed" else {}),
                 },
             )
             self.control_waiting = True
@@ -451,11 +475,9 @@ class TerminalWindow(QtWidgets.QMainWindow):
                     if profile.get("mode") == "historical":
                         values.update(profile)
                 except (ValueError, KeyError, OSError):
-                    self.message("旧环境草稿无法读取，使用服务默认值")
+                    self.message("本地配置无法读取，使用服务默认值")
             for key, editor in self.editors.items():
                 editor.setText(str(values[key]))
-            self.start_paused.setChecked(values["start_paused"])
-            self.breakpoint.setChecked(values["pause_on_order"])
             self._mode_changed()
         elif event.type == EVENT_RESET:
             for monitor in self.monitors.values():
@@ -464,7 +486,8 @@ class TerminalWindow(QtWidgets.QMainWindow):
             self.item = None
             self.control_waiting = False
             self.reply_sequence = 0
-            self.runtime_status.setText("正在同步运行状态，请等待核心快照")
+            self.runtime_status.setText("正在同步运行状态")
+            self.actual_speed.setText("当前：—")
             self.capital.setText("账户权益 —    保证金 —    可用资金 —")
         elif event.type == EVENT_RESULT:
             if data["status"] in ("completed", "rejected", "failed", "unknown"):
@@ -495,7 +518,8 @@ class TerminalWindow(QtWidgets.QMainWindow):
                 self.run_choice.blockSignals(True)
                 self.run_choice.clear()
                 for key, status in items:
-                    self.run_choice.addItem(key + " | " + status, key)
+                    label = {"running": "运行中", "completed": "已结束", "starting": "启动中", "failed": "失败", "unknown": "待核对"}.get(status, status)
+                    self.run_choice.addItem(key + " | " + label, key)
                 self.run_choice.blockSignals(False)
             index = self.run_choice.findData(data["selected"])
             if index >= 0:
@@ -515,10 +539,19 @@ class TerminalWindow(QtWidgets.QMainWindow):
                 self.setWindowTitle("Option Arb · 策略终端 | " + environment)
                 if yd and self.item["status"] == "completed":
                     status = "测试完成"
+                self.playback_panel.setVisible(not yd)
+                speed = s.get("speed")
+                self.actual_speed.setText("当前：" + ("最快" if speed == 0 else f"{speed:g} ×" if speed is not None else "—"))
+                self.control_buttons["pause"].setText("暂停测试" if yd else "暂停策略")
+                self.control_buttons["resume"].setText("继续测试" if yd else "继续策略")
+                strategy_state = "已暂停（观察模式）" if s["paused"] else "运行中"
+                if self.item["status"] not in ("running", "starting"):
+                    strategy_state = "已结束" if self.item["status"] == "completed" else "已停止，需核对"
+                gate = {"trading": "正常", "recovering": "待核对", "halted": "已阻止交易"}.get(s["gate"], s["gate"])
                 self.runtime_status.setText(
                     f"{environment} | {self.item['account']} | {status} | {clock}\n"
-                    f"新开仓：{'暂停' if s['paused'] else '启用'}    "
-                    f"委托 {s['orders']} / 成交 {s['fills']} / 持仓组 {s['active_combos']} / 对账 {s['reconciliations']}    门禁 {s['gate']}"
+                    f"策略：{strategy_state}    "
+                    f"委托 {s['orders']} / 成交 {s['fills']} / 持仓组 {s['active_combos']} / 对账 {s['reconciliations']}    交易检查：{gate}"
                     + (f"    柜台交易日 {s.get('trading_day', '—')}" if yd else "")
                 )
 
@@ -552,12 +585,14 @@ class TerminalWindow(QtWidgets.QMainWindow):
         synchronized = running and self.item["snapshot"]["seq"] > self.reply_sequence
         yd = self.item and self.item["profile"]["mode"] == "yd_test_execution"
         for action, button in self.control_buttons.items():
-            allowed = not (yd and action in ("pause_replay", "resume_replay"))
+            paused = bool(self.item and self.item.get("snapshot", {}).get("paused"))
+            allowed = (action != "pause" or not paused) and (action != "resume" or paused)
             if yd and self.item.get("snapshot"):
                 allowed = allowed and self.item["snapshot"].get("ready", False)
             button.setEnabled(
                 bool(synchronized and allowed and not self.control_waiting)
             )
+        self.speed_button.setEnabled(bool(synchronized and not yd and not self.control_waiting))
         active = any(
             status in ("starting", "running", "unknown")
             for _, status in getattr(self, "listed", [])
