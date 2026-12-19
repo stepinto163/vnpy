@@ -94,3 +94,17 @@ Linux管理服务增加`--yd-template /home/loongx/option-arb-lab/yd-public.loca
 回放时钟冻结不作为日常按钮。生产行情不能由终端暂停。观察模式停止策略自己的自动风险减仓，资金风险仍显示；柜台／交易所风控不受影响。易达公共通讯测试到期清理仍执行，界面使用“暂停测试／继续测试”，不把cu2701单手验收冒充股指策略。
 
 正常回测与代码断点调试分开，流程参考VeighNa官方CTA回测／策略管理及LEAN显式调试，来源和行为边界见主项目`docs/veighna-terminal.md`。本轮不修改原策略价差、手续费、延迟或概率模型。
+
+## 日志与多日回测（2026-12-19）
+
+日志表现在接收核心真实的委托、成交、交易日、持仓承接、对账、策略状态和运行结果；管理连接用当前时间，历史事件用交易日时间。日志最多显示最近5,000条，完整事件留服务端；切换运行清空旧数据，重连补齐且不重复成交。时间列包含完整日期，防止跨日同一时刻混淆。
+
+现有Ubuntu服务已准备2026-05-11—05-15五日、205 CSV、4,609,652行。界面选择历史回放，开始日期`20260511`、结束日期`20260515`，速度`600`或`0`（最快），点击开始回测。程序自动跨日，未平仓与累计利息承接，不每日重置账户。已保存当前桌面五日配置；更长范围需先在服务器准备数据并更新模板，步骤见主项目`docs/veighna-terminal.md`。不同到期月份不自动换月。
+
+真实多日Qt端到端检查（使用已有SSH隧道；无其他运行时执行）：
+
+```powershell
+./build/terminal-venv/Scripts/python.exe tests/verify_multiday_terminal.py --connection D:/workspace/personal/option-combo-arb/build/terminal-linux-validation/connection.local.json --evidence build/multiday-terminal-verified.json
+```
+
+脚本从界面启动实际Linux五日回测，核对源事件、VeighNa缓存、Qt资金/委托/成交/日志表、跨日仓位一致及重连。离屏测试校验控件内容；可见字体和操作另由真实桌面验收。本次38委托/40成交/18次核对/末仓1组，147条日志，非收益策略优化。

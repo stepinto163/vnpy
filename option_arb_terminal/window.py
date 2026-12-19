@@ -39,8 +39,22 @@ class MicrosecondCell(BaseCell):
     """历史事件显示交易所时间及微秒，避免掩盖0.5ms模拟延迟。"""
 
     def set_content(self, content, data):
-        super().set_content(content.strftime("%H:%M:%S.%f") if content else "", data)
+        super().set_content(
+            content.strftime("%Y-%m-%d %H:%M:%S.%f") if content else "", data
+        )
         self.setToolTip(content.isoformat() if content else "")
+
+
+class StrategyLogMonitor(LogMonitor):
+    """仅保留最近五千条显示行；完整核心事件仍由服务端保存。"""
+
+    headers = {key: dict(value) for key, value in LogMonitor.headers.items()}
+    headers["time"]["cell"] = MicrosecondCell
+
+    def insert_new_row(self, data):
+        super().insert_new_row(data)
+        if self.rowCount() > 5000:
+            self.removeRow(self.rowCount() - 1)
 
 
 class StrategyOrderMonitor(OrderMonitor):
@@ -311,14 +325,20 @@ class TerminalWindow(QtWidgets.QMainWindow):
             ("成交", StrategyTradeMonitor),
             ("持仓", StrategyPositionMonitor),
             ("资金明细", StrategyAccountMonitor),
-            ("日志", LogMonitor),
+            ("日志", StrategyLogMonitor),
         ]:
             monitor = cls(self.main_engine, self.event_engine)
             monitor.verticalHeader().setDefaultSectionSize(29)
             monitor.setAccessibleName(name + "表")
             for column, key in enumerate(monitor.headers):
                 width = (
-                    170 if key in ("symbol", "datetime", "orderid", "tradeid") else 130
+                    235
+                    if key in ("datetime", "time")
+                    else 800
+                    if key == "msg"
+                    else 170
+                    if key in ("symbol", "orderid", "tradeid")
+                    else 130
                 )
                 monitor.setColumnWidth(column, width)
             self.monitors[name] = monitor

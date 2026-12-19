@@ -19,6 +19,8 @@ from vnpy.trader.object import (
     TradeData,
 )
 
+from .business_log import BusinessLog
+
 EVENT_STATE = "eOptionArbState"
 EVENT_DEFAULTS = "eOptionArbDefaults"
 EVENT_RESET = "eOptionArbReset"
@@ -78,6 +80,7 @@ class StrategyGateway(BaseGateway):
         self.last_item = None
         self.trade_ids = set()
         self.ready = False
+        self.business_log = BusinessLog(self)
 
     def connect(self, setting):
         if self.thread and self.thread.is_alive():
@@ -131,6 +134,7 @@ class StrategyGateway(BaseGateway):
         self.previous_positions.clear()
         self.trade_ids.clear()
         self.last_item = None
+        self.business_log = BusinessLog(self)
         self.on_event(EVENT_RESET, key)
 
     def _worker(self):
@@ -194,6 +198,8 @@ class StrategyGateway(BaseGateway):
                         )
                         self.stop_event.wait(0.2)
                         continue
+                if item:
+                    self.business_log.lifecycle(item)
                 self.on_event(
                     EVENT_STATE,
                     {"runs": state["runs"], "selected": self.selected, "item": item},
@@ -201,6 +207,7 @@ class StrategyGateway(BaseGateway):
                 self.ready = True
                 if not connected:
                     connected = True
+                    self.write_log("[管理] 连接已就绪；核心事件已同步")
                     self.on_event(
                         EVENT_CONNECTION,
                         {
@@ -212,6 +219,9 @@ class StrategyGateway(BaseGateway):
                 self.ready = False
                 self._discard_commands()
                 if connected or not defaults_ready:
+                    self.write_log(
+                        "[管理] 连接中断；终端不能确认服务端当前状态，正在重连"
+                    )
                     self.on_event(
                         EVENT_CONNECTION,
                         {"connected": False, "message": "管理连接异常：" + str(error)},
@@ -329,6 +339,8 @@ class StrategyGateway(BaseGateway):
                 if trade_id not in self.trade_ids:
                     self.trade_ids.add(trade_id)
                     self.on_trade(TradeData(**common, tradeid=trade_id))
+                else:
+                    return
         elif kind == "snapshot":
             current = {}
             for position in event["positions"]:
@@ -359,6 +371,7 @@ class StrategyGateway(BaseGateway):
                 )
             self.previous_positions = current
             if event.get("funds_valid") is False:
+                self.business_log.apply(event, item)
                 return
             account = AccountData(
                 accountid=item["account"],
@@ -375,9 +388,7 @@ class StrategyGateway(BaseGateway):
             self.on_account(account)
         elif kind == "reply":
             self.on_event(EVENT_RESULT, event)
-            self.write_log(
-                "控制" + event["id"] + " " + event["status"] + "：" + event["message"]
-            )
+        self.business_log.apply(event, item)
 
     def send_order(self, req):
         self.write_log("单腿手工报单未开放；请通过组合策略控制")
