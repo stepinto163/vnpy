@@ -261,6 +261,9 @@ class TerminalWindow(QtWidgets.QMainWindow):
         self.stop_button.setToolTip("停止所选历史回测并保存当前结果；不撤单、不强平，不影响其他运行。")
         self.stop_button.clicked.connect(self.stop_replay)
         self.configuration_footer.addWidget(self.stop_button)
+        self.environment_switch_note = QtWidgets.QLabel()
+        self.environment_switch_note.setWordWrap(True)
+        self.configuration_footer.addWidget(self.environment_switch_note)
         self.dataset = QtWidgets.QLabel("等待服务提供可用数据与配置")
         self.dataset.setWordWrap(True)
         self.configuration_footer.addWidget(self.dataset)
@@ -390,6 +393,9 @@ class TerminalWindow(QtWidgets.QMainWindow):
                 + self.defaults["days"][-1]
             )
 
+        if hasattr(self, "speed_button"):
+            self._availability()
+
     def connect_service(self):
         try:
             self.gateway.connect(
@@ -450,6 +456,10 @@ class TerminalWindow(QtWidgets.QMainWindow):
     def stop_replay(self):
         if not self.item:
             return
+        # 停止目标来自所选运行，不能由左侧待启动环境决定。
+        if self.item["profile"]["mode"] == "yd_test_execution":
+            self.control("exit", stop_test=True)
+            return
         try:
             self.gateway.submit_task(
                 "stop_replay", {"request_id": str(uuid.uuid4()), "run": self.item["id"]}
@@ -465,7 +475,7 @@ class TerminalWindow(QtWidgets.QMainWindow):
         except Exception as error:
             self.message(str(error))
 
-    def control(self, action):
+    def control(self, action, stop_test=False):
         if not self.item or not self.item.get("snapshot"):
             return
         if action in ("cancel", "exit"):
@@ -474,8 +484,10 @@ class TerminalWindow(QtWidgets.QMainWindow):
                 if action == "cancel"
                 else "暂停策略并平掉本次运行的全部持仓，等待委托、成交和持仓核对。平仓可能无法立即完成。"
             )
+            if stop_test:
+                text = "停止本次易达公共测试：撤销本轮未完成委托，处理迟到成交，平掉本轮持仓并核对资金，完成后断开柜台。不处理其他运行的订单或持仓。"
             if (
-                QtWidgets.QMessageBox.question(self, "确认组合操作", text)
+                QtWidgets.QMessageBox.question(self, "停止易达测试" if stop_test else "确认组合操作", text)
                 != QtWidgets.QMessageBox.StandardButton.Yes
             ):
                 return
@@ -494,7 +506,10 @@ class TerminalWindow(QtWidgets.QMainWindow):
             )
             self.control_waiting = True
             self._availability()
-            self.message("操作已排队；等待服务与核心回执")
+            self.message(
+                "正在退出易达测试：等待撤单、持仓归零及资金核对；完成后可以启动历史回测"
+                if stop_test else "操作已排队；等待服务与核心回执"
+            )
         except Exception as error:
             self.message(str(error))
 
@@ -664,12 +679,27 @@ class TerminalWindow(QtWidgets.QMainWindow):
         )
         self.start_button.setEnabled(bool(fresh and self.defaults and not active))
         historical = self.mode.currentIndex() == 0
-        ended = self.item and self.item["status"] in ("completed", "stopped", "failed")
-        self.start_button.setText("重新回测" if historical and ended else "开始回测" if historical else "连接易达测试")
-        self.stop_button.setVisible(historical)
-        self.stop_button.setText("正在停止…" if self.item and self.item["status"] == "stopping" else "停止回测")
-        # 生命周期停止不依赖行情新鲜度，启动中或行情不再更新也应可停止。
-        self.stop_button.setEnabled(bool(fresh and self.item and not yd and self.item["status"] in ("starting", "running")))
+        ended_history = self.item and not yd and self.item["status"] in ("completed", "stopped", "failed")
+        if historical:
+            self.start_button.setText("重新回测" if ended_history else "开始回测")
+        else:
+            self.start_button.setText("连接易达测试")
+        # 改选下次运行环境时，当前实例的停止入口始终保留。
+        self.stop_button.setVisible(True)
+        if yd:
+            self.stop_button.setText("停止易达测试")
+            self.stop_button.setToolTip("撤销本轮委托、处理迟到成交、平掉本轮持仓并完成独立核对后退出。连接或对账未就绪时不可操作。")
+            self.stop_button.setEnabled(self.control_buttons["exit"].isEnabled())
+        else:
+            stopping = self.item and self.item["status"] == "stopping"
+            self.stop_button.setText("正在停止…" if stopping else "停止回测")
+            self.stop_button.setToolTip("停止所选历史回测并保存当前结果；不撤单、不强平，不影响其他运行。")
+            # 历史停止不依赖行情新鲜度，启动中也可停止。
+            self.stop_button.setEnabled(bool(fresh and self.item and self.item["status"] in ("starting", "running")))
+        self.environment_switch_note.setText(
+            "已有任务运行或待核对。环境选择仅配置下一次运行；先结束当前任务，再启动所选环境。"
+            if active else "环境与参数用于下一次启动。上方运行记录保留原结果。"
+        )
 
     def closeEvent(self, event):
         if (
